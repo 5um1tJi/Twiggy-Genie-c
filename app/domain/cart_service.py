@@ -1,0 +1,246 @@
+
+import json
+import uuid
+
+from app.db.connection import get_connection
+
+
+# --------------------------------------------------
+# Dietary compatibility
+# --------------------------------------------------
+
+def is_diet_compatible(
+    user_diet: str,
+    dish_diet: str,
+    is_jain: bool,
+) -> bool:
+    """
+    Check whether a dish is compatible with the user's diet.
+    """
+
+    if user_diet == "jain":
+        return dish_diet == "veg" and is_jain
+
+    if user_diet == "veg":
+        return dish_diet == "veg"
+
+    if user_diet == "eggetarian":
+        return dish_diet in {"veg", "egg"}
+
+    if user_diet == "nonveg":
+        return dish_diet in {"veg", "egg", "nonveg"}
+
+    return False
+
+
+# --------------------------------------------------
+# Add item to cart
+# --------------------------------------------------
+
+def add_to_cart(
+    user_id: str,
+    menu_item_id: str,
+    quantity: int = 1,
+):
+    """
+    Add a menu item to the authenticated user's cart.
+
+    Enforces:
+    - Restaurant availability
+    - Menu item availability
+    - Dietary compatibility
+    - Allergen restrictions
+    - One restaurant per cart
+    """
+
+    if not isinstance(quantity, int) or isinstance(quantity, bool) or quantity <= 0:
+        raise ValueError("Quantity must be a positive integer.")
+
+    connection = get_connection()
+
+    try:
+        # Begin a transaction so cart changes happen together.
+        connection.execute("BEGIN IMMEDIATE")
+
+        # 1. Fetch user profile.
+        user = connection.execute(
+            """
+            SELECT id, diet, allergens_json
+            FROM users
+            WHERE id = ?
+            """,
+            (user_id,),
+        ).fetchone()
+
+        if user is None:
+            raise ValueError("User not found.")
+
+        user_allergens = {
+            allergen.strip().lower()
+            for allergen in json.loads(user["allergens_json"])
+        }
+
+        # 2. Fetch menu item and its restaurant.
+        item = connection.execute(
+            """
+            SELECT
+                m.id,
+                m.restaurant_id,
+                m.name,
+                m.price_inr,
+                m.diet_tag,
+                m.is_jain,
+                m.allergens_json,
+                m.is_available,
+                r.name AS restaurant_name,
+                r.is_open
+            FROM menu_items AS m
+            JOIN restaurants AS r
+                ON r.id = m.restaurant_id
+            WHERE m.id = ?
+            """,
+            (menu_item_id,),
+        ).fetchone()
+
+        if item is None:
+            raise ValueError("Menu item not found.")
+
+        # 3. Check restaurant status.
+        if not item["is_open"]:
+            raise ValueError("This restaurant is currently closed.")
+
+        # 4. Check menu item availability.
+        if not item["is_available"]:
+            raise ValueError("This menu item is unavailable.")
+
+        # 5. Check dietary compatibility.
+        if not is_diet_compatible(
+            user["diet"],
+            item["diet_tag"],
+            bool(item["is_jain"]),
+        ):
+            raise ValueError("This dish does not match your dietary preference.")
+
+        # 6. Check allergen restrictions.
+        dish_allergens = {
+            allergen.strip().lower()
+            for allergen in json.loads(item["allergens_json"])
+        }
+
+        conflicting_allergens = user_allergens & dish_allergens
+
+        if conflicting_allergens:
+            raise ValueError(
+                "Dish contains your restricted allergen(s): "
+                + ", ".join(sorted(conflicting_allergens))
+            )
+
+        # 7. Fetch or create the user's cart.
+        cart = connection.execute(
+            """
+            SELECT id, restaurant_id
+            FROM carts
+            WHERE user_id = ?
+            """,
+            (user_id,),
+        ).fetchone()
+
+        if cart is None:
+            cart_id = str(uuid.uuid4())
+
+            connection.execute(
+                """
+                INSERT INTO carts (id, user_id, restaurant_id)
+                VALUES (?, ?, ?)
+                """,
+                (cart_id, user_id, item["restaurant_id"]),
+            )
+
+        else:
+            cart_id = cart["id"]
+
+            # A cart cannot contain items from different restaurants.
+            if cart["restaurant_id"] != item["restaurant_id"]:
+                raise ValueError(
+                    "Your cart already contains items from another restaurant. "
+                    "Clear your cart before ordering from a different restaurant."
+                )
+
+        # 8. Add item or increase its quantity.
+        existing_item = connection.execute(
+            """
+            SELECT id
+            FROM cart_items
+            WHERE cart_id = ? AND menu_item_id = ?
+            """,
+            (cart_id, menu_item_id),
+        ).fetchone()
+
+        if existing_item:
+            connection.execute(
+                """
+                UPDATE cart_items
+                SET quantity = quantity + ?
+                WHERE id = ?
+                """,
+                (quantity, existing_item["id"]),
+            )
+
+        else:
+            connection.execute(
+                """
+                INSERT INTO cart_items (
+                    id,
+                    cart_id,
+                    menu_item_id,
+                    quantity,
+                    unit_price_inr
+                )
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (
+                    str(uuid.uuid4()),
+                    cart_id,
+                    menu_item_id,
+                    quantity,
+                    item["price_inr"],
+                ),
+            )
+
+        # 9. Update cart timestamp.
+        connection.execute(
+            """
+            UPDATE carts
+            SET updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+            """,
+            (cart_id,),
+        )
+
+        connection.commit()
+
+        # Calculate current cart total.
+        total = connection.execute(
+            """
+            SELECT COALESCE(SUM(quantity * unit_price_inr), 0)
+            FROM cart_items
+            WHERE cart_id = ?
+            """,
+            (cart_id,),
+        ).fetchone()[0]
+
+        return {
+            "message": "Item added to cart.",
+            "cart_id": cart_id,
+            "restaurant": item["restaurant_name"],
+            "item": item["name"],
+            "quantity_added": quantity,
+            "cart_total_inr": total,
+        }
+
+    except Exception:
+        connection.rollback()
+        raise
+
+    finally:
+        connection.close()
