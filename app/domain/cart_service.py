@@ -244,3 +244,63 @@ def add_to_cart(
 
     finally:
         connection.close()
+
+
+def view_cart(user_id: str):
+    """
+    Retrieve the authenticated user's cart.
+    """
+
+    connection = get_connection()
+
+    try:
+        cart = connection.execute(
+            """
+            SELECT
+                c.id AS cart_id,
+                c.restaurant_id,
+                r.name AS restaurant_name
+            FROM carts AS c
+            LEFT JOIN restaurants AS r
+                ON r.id = c.restaurant_id
+            WHERE c.user_id = ?
+            """,
+            (user_id,),
+        ).fetchone()
+
+        if cart is None:
+            return {
+                "cart_id": None,
+                "restaurant": None,
+                "items": [],
+                "total_inr": 0,
+            }
+
+        items = connection.execute(
+            """
+            SELECT
+                ci.menu_item_id,
+                mi.name,
+                ci.quantity,
+                ci.unit_price_inr,
+                ci.quantity * ci.unit_price_inr AS subtotal_inr
+            FROM cart_items AS ci
+            JOIN menu_items AS mi
+                ON mi.id = ci.menu_item_id
+            WHERE ci.cart_id = ?
+            ORDER BY mi.name
+            """,
+            (cart["cart_id"],),
+        ).fetchall()
+
+        total = sum(item["subtotal_inr"] for item in items)
+
+        return {
+            "cart_id": cart["cart_id"],
+            "restaurant": cart["restaurant_name"],
+            "items": [dict(item) for item in items],
+            "total_inr": total,
+        }
+
+    finally:
+        connection.close()

@@ -6,12 +6,14 @@ import json
 import os
 import secrets
 import time
-
+from pathlib import Path
+from dotenv import load_dotenv
 
 # --------------------------------------------------
 # Configuration
 # --------------------------------------------------
-
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+load_dotenv(PROJECT_ROOT / ".env")
 TOKEN_SECRET = os.getenv("TWIGGY_SECRET_KEY")
 
 if not TOKEN_SECRET:
