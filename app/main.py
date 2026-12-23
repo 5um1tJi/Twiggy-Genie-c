@@ -5,6 +5,8 @@ from app.api.routes.evaluation import router as evaluation_router
 from app.api.routes.restaurants import router as restaurants_router
 from app.api.routes.users import router as users_router
 from app.api.routes.cart import router as cart_router
+from app.api.routes.orders import router as orders_router
+
 app = FastAPI(
     title="Twiggy Genie API",
     description="Food ordering API powered by MCP.",
@@ -16,6 +18,11 @@ app.include_router(
     evaluation_router,
     prefix="/api",
     tags=["Evaluation"],
+)
+app.include_router(
+    orders_router,
+    prefix="/api/orders",
+    tags=["Orders"],
 )
 app.include_router(
     users_router,
