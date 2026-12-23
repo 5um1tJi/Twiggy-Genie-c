@@ -3,8 +3,7 @@ import json
 import uuid
 import hashlib
 from app.db.connection import get_connection
-
-
+from datetime import datetime, timezone
 # --------------------------------------------------
 # Dietary compatibility
 # --------------------------------------------------
@@ -476,6 +475,248 @@ def preview_order(user_id: str):
             "total_inr": total,
             "requires_high_value_confirmation": total > 2000,
             "expires_at": expires_at,
+        }
+
+    except Exception:
+        connection.rollback()
+        raise
+
+    finally:
+        connection.close()
+
+def place_order(
+    user_id: str,
+    confirmation_id: str,
+    high_value_confirmed: bool = False,
+):
+    """
+    Place an order using a valid order confirmation.
+
+    Enforces:
+    - Confirmation ownership
+    - Confirmation expiry
+    - Single-use confirmation
+    - Cart integrity
+    - High-value order approval
+    - Restaurant availability
+    """
+
+    if not isinstance(high_value_confirmed, bool):
+        raise ValueError("High-value confirmation must be a boolean.")
+
+    connection = get_connection()
+
+    try:
+        # Lock the database transaction to prevent concurrent reuse.
+        connection.execute("BEGIN IMMEDIATE")
+
+        # 1. Retrieve confirmation belonging to this user.
+        confirmation = connection.execute(
+            """
+            SELECT *
+            FROM order_confirmations
+            WHERE confirmation_id = ?
+              AND user_id = ?
+            """,
+            (confirmation_id, user_id),
+        ).fetchone()
+
+        if confirmation is None:
+            raise ValueError("Invalid order confirmation.")
+
+        # 2. Check whether confirmation was already used.
+        if confirmation["used_at"] is not None:
+            raise ValueError("This order confirmation has already been used.")
+
+        # 3. Check expiry.
+        expiry = datetime.fromisoformat(confirmation["expires_at"])
+
+        if expiry.tzinfo is None:
+            expiry = expiry.replace(tzinfo=timezone.utc)
+
+        if datetime.now(timezone.utc) >= expiry:
+            raise ValueError("Order confirmation has expired. Preview your order again.")
+
+        # 4. Retrieve current cart and restaurant.
+        cart = connection.execute(
+            """
+            SELECT
+                c.id,
+                c.restaurant_id,
+                r.name AS restaurant_name,
+                r.is_open
+            FROM carts c
+            JOIN restaurants r
+                ON r.id = c.restaurant_id
+            WHERE c.user_id = ?
+            """,
+            (user_id,),
+        ).fetchone()
+
+        if cart is None:
+            raise ValueError("Your cart is empty.")
+
+        if not cart["is_open"]:
+            raise ValueError("This restaurant is currently closed.")
+
+        # 5. Retrieve current cart items.
+        items = connection.execute(
+            """
+            SELECT
+                ci.menu_item_id,
+                mi.name,
+                ci.quantity,
+                ci.unit_price_inr
+            FROM cart_items ci
+            JOIN menu_items mi
+                ON mi.id = ci.menu_item_id
+            WHERE ci.cart_id = ?
+            ORDER BY ci.menu_item_id
+            """,
+            (cart["id"],),
+        ).fetchall()
+
+        if not items:
+            raise ValueError("Your cart is empty.")
+
+        # 6. Recalculate cart total.
+        total = sum(
+            item["quantity"] * item["unit_price_inr"]
+            for item in items
+        )
+
+        # 7. Recalculate cart hash.
+        cart_data = {
+            "cart_id": cart["id"],
+            "restaurant_id": cart["restaurant_id"],
+            "items": [
+                {
+                    "menu_item_id": item["menu_item_id"],
+                    "quantity": item["quantity"],
+                    "unit_price_inr": item["unit_price_inr"],
+                }
+                for item in items
+            ],
+        }
+
+        cart_json = json.dumps(
+            cart_data,
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+
+        current_hash = hashlib.sha256(
+            cart_json.encode("utf-8")
+        ).hexdigest()
+
+        # 8. Verify that cart has not changed since preview.
+        if current_hash != confirmation["cart_hash"]:
+            raise ValueError(
+                "Your cart has changed since preview. Please preview again."
+            )
+
+        # 9. Verify stored total.
+        if total != confirmation["total_inr"]:
+            raise ValueError(
+                "Order total has changed. Please preview again."
+            )
+
+        # 10. Require explicit approval above ₹2,000.
+        if total > 2000 and not high_value_confirmed:
+            raise ValueError(
+                "This order exceeds ₹2,000. Explicit confirmation is required."
+            )
+
+        # 11. Create the order.
+        order_id = str(uuid.uuid4())
+
+        connection.execute(
+            """
+            INSERT INTO orders (
+                id,
+                user_id,
+                restaurant_id,
+                status,
+                total_inr,
+                eta_mins
+            )
+            VALUES (?, ?, ?, 'PLACED', ?, NULL)
+            """,
+            (
+                order_id,
+                user_id,
+                cart["restaurant_id"],
+                total,
+            ),
+        )
+
+        # 12. Store permanent snapshots of ordered items.
+        for item in items:
+            connection.execute(
+                """
+                INSERT INTO order_items (
+                    id,
+                    order_id,
+                    menu_item_id,
+                    name_snapshot,
+                    quantity,
+                    unit_price_inr
+                )
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    str(uuid.uuid4()),
+                    order_id,
+                    item["menu_item_id"],
+                    item["name"],
+                    item["quantity"],
+                    item["unit_price_inr"],
+                ),
+            )
+
+        # 13. Mark confirmation as used.
+        connection.execute(
+            """
+            UPDATE order_confirmations
+            SET used_at = ?,
+                high_value_confirmed = ?
+            WHERE confirmation_id = ?
+              AND user_id = ?
+              AND used_at IS NULL
+            """,
+            (
+                datetime.now(timezone.utc).isoformat(),
+                int(total > 2000 and high_value_confirmed),
+                confirmation_id,
+                user_id,
+            ),
+        )
+
+        # 14. Empty the cart after successful placement.
+        connection.execute(
+            """
+            DELETE FROM cart_items
+            WHERE cart_id = ?
+            """,
+            (cart["id"],),
+        )
+
+        connection.commit()
+
+        return {
+            "message": "Order placed successfully.",
+            "order_id": order_id,
+            "restaurant": cart["restaurant_name"],
+            "status": "PLACED",
+            "total_inr": total,
+            "items": [
+                {
+                    "name": item["name"],
+                    "quantity": item["quantity"],
+                    "unit_price_inr": item["unit_price_inr"],
+                }
+                for item in items
+            ],
         }
 
     except Exception:
