@@ -1,7 +1,7 @@
 
 import json
 import uuid
-
+import hashlib
 from app.db.connection import get_connection
 
 
@@ -301,6 +301,186 @@ def view_cart(user_id: str):
             "items": [dict(item) for item in items],
             "total_inr": total,
         }
+
+    finally:
+        connection.close()
+
+def generate_cart_hash(user_id: str) -> str:
+    """
+    Generate a SHA-256 hash representing the current cart state.
+
+    The hash changes whenever the cart's items, quantities,
+    or stored prices change.
+    """
+
+    connection = get_connection()
+
+    try:
+        cart = connection.execute(
+            """
+            SELECT id, restaurant_id
+            FROM carts
+            WHERE user_id = ?
+            """,
+            (user_id,),
+        ).fetchone()
+
+        if cart is None:
+            raise ValueError("Your cart is empty.")
+
+        items = connection.execute(
+            """
+            SELECT
+                menu_item_id,
+                quantity,
+                unit_price_inr
+            FROM cart_items
+            WHERE cart_id = ?
+            ORDER BY menu_item_id
+            """,
+            (cart["id"],),
+        ).fetchall()
+
+        if not items:
+            raise ValueError("Your cart is empty.")
+
+        cart_data = {
+            "cart_id": cart["id"],
+            "restaurant_id": cart["restaurant_id"],
+            "items": [dict(item) for item in items],
+        }
+
+        cart_json = json.dumps(
+            cart_data,
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+
+        return hashlib.sha256(cart_json.encode("utf-8")).hexdigest()
+
+    finally:
+        connection.close()
+from datetime import datetime, timedelta, timezone
+
+
+def preview_order(user_id: str):
+    """
+    Generate a temporary confirmation for the user's current cart.
+    Confirmation expires after 5 minutes.
+    """
+
+    connection = get_connection()
+
+    try:
+        connection.execute("BEGIN IMMEDIATE")
+
+        # 1. Fetch the user's cart.
+        cart = connection.execute(
+            """
+            SELECT c.id, c.restaurant_id, r.name AS restaurant_name, r.is_open
+            FROM carts c
+            JOIN restaurants r ON r.id = c.restaurant_id
+            WHERE c.user_id = ?
+            """,
+            (user_id,),
+        ).fetchone()
+
+        if cart is None:
+            raise ValueError("Your cart is empty.")
+
+        if not cart["is_open"]:
+            raise ValueError("This restaurant is currently closed.")
+
+        # 2. Fetch cart items and calculate total.
+        items = connection.execute(
+            """
+            SELECT menu_item_id, quantity, unit_price_inr
+            FROM cart_items
+            WHERE cart_id = ?
+            ORDER BY menu_item_id
+            """,
+            (cart["id"],),
+        ).fetchall()
+
+        if not items:
+            raise ValueError("Your cart is empty.")
+
+        total = sum(
+            item["quantity"] * item["unit_price_inr"]
+            for item in items
+        )
+
+        # 3. Generate cart hash.
+        cart_data = {
+            "cart_id": cart["id"],
+            "restaurant_id": cart["restaurant_id"],
+            "items": [dict(item) for item in items],
+        }
+
+        cart_json = json.dumps(
+            cart_data,
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+
+        cart_hash = hashlib.sha256(
+            cart_json.encode("utf-8")
+        ).hexdigest()
+
+        # 4. Generate confirmation ID and expiry.
+        confirmation_id = str(uuid.uuid4())
+
+        expires_at = (
+            datetime.now(timezone.utc) + timedelta(minutes=5)
+        ).isoformat()
+
+        # 5. Store confirmation.
+        connection.execute(
+            """
+            INSERT INTO order_confirmations (
+                confirmation_id,
+                user_id,
+                cart_hash,
+                total_inr,
+                high_value_confirmed,
+                expires_at
+            )
+            VALUES (?, ?, ?, ?, 0, ?)
+            """,
+            (
+                confirmation_id,
+                user_id,
+                cart_hash,
+                total,
+                expires_at,
+            ),
+        )
+
+        connection.commit()
+
+        return {
+            "message": "Order preview generated successfully.",
+            "confirmation_id": confirmation_id,
+            "restaurant": cart["restaurant_name"],
+            "items": [
+                {
+                    "menu_item_id": item["menu_item_id"],
+                    "quantity": item["quantity"],
+                    "unit_price_inr": item["unit_price_inr"],
+                    "subtotal_inr": (
+                        item["quantity"] * item["unit_price_inr"]
+                    ),
+                }
+                for item in items
+            ],
+            "total_inr": total,
+            "requires_high_value_confirmation": total > 2000,
+            "expires_at": expires_at,
+        }
+
+    except Exception:
+        connection.rollback()
+        raise
 
     finally:
         connection.close()
