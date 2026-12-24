@@ -21,7 +21,8 @@ def search_restaurants(
             rating,
             is_open,
             open_hours,
-            price_band
+            price_band,
+            description
         FROM restaurants
         WHERE 1 = 1
     """
@@ -73,7 +74,7 @@ def get_restaurant_menu(restaurant_id: str):
     try:
         restaurant = connection.execute(
             """
-            SELECT id, name, city, is_open
+            SELECT id, name, city, is_open, description
             FROM restaurants
             WHERE id = ?
             """,

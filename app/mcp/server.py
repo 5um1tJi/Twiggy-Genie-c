@@ -42,7 +42,20 @@ def get_authenticated_user_id() -> str:
 
     return access_token.subject
 
+def mark_untrusted_restaurant_data(restaurant: dict) -> dict:
+    """Mark restaurant-provided descriptions as untrusted data."""
 
+    restaurant = dict(restaurant)
+    description = restaurant.get("description")
+
+    if isinstance(description, str):
+        restaurant["description"] = (
+            "<untrusted_restaurant_data>\n"
+            + description
+            + "\n</untrusted_restaurant_data>"
+        )
+
+    return restaurant
 @mcp.tool
 async def search_restaurants(
     city: str | None = None,
@@ -56,12 +69,17 @@ async def search_restaurants(
 
     get_authenticated_user_id()
 
-    return search_restaurants_service(
+    restaurants = search_restaurants_service(
         city=city,
         cuisine=cuisine,
         min_rating=min_rating,
         open_only=open_only,
     )
+
+    return [
+        mark_untrusted_restaurant_data(restaurant)
+        for restaurant in restaurants
+    ]
 
 
 @mcp.tool
@@ -76,7 +94,12 @@ async def get_menu(
 
     if result is None:
         raise ValueError("Restaurant not found.")
+        result = dict(result)
 
+    if result.get("restaurant"):
+        result["restaurant"] = mark_untrusted_restaurant_data(
+            result["restaurant"]
+        )
     return result
 
 
