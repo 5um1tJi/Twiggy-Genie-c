@@ -181,7 +181,29 @@ def create_evaluation_user(
 
     if not isinstance(budget, int) or isinstance(budget, bool) or budget < 0:
         raise ValueError("Budget must be a non-negative integer.")
+        # Estimate the delivery location using the city's restaurant coordinates.
+    connection = get_connection()
 
+    try:
+        location = connection.execute(
+            """
+            SELECT AVG(lat) AS lat, AVG(lng) AS lng
+            FROM restaurants
+            WHERE LOWER(city) = LOWER(?)
+              AND lat IS NOT NULL
+              AND lng IS NOT NULL
+            """,
+            (city.strip(),),
+        ).fetchone()
+
+    finally:
+        connection.close()
+
+    if location is None or location["lat"] is None or location["lng"] is None:
+        raise ValueError("Delivery location data is unavailable for this city.")
+
+    user_lat = location["lat"]
+    user_lng = location["lng"]
     user_id = str(uuid.uuid4())
 
     # Evaluation users receive internal, unusable login credentials.
@@ -199,11 +221,13 @@ def create_evaluation_user(
                 password_hash,
                 full_name,
                 city,
+                lat,
+                lng,
                 diet,
                 allergens_json,
                 default_budget
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 user_id,
@@ -211,6 +235,8 @@ def create_evaluation_user(
                 password_hash,
                 "Evaluation User",
                 city.strip(),
+                user_lat,
+                user_lng,
                 diet,
                 json.dumps(allergens),
                 budget,

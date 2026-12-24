@@ -1,9 +1,7 @@
-
 import asyncio
 
 from fastmcp import Client
 from fastmcp.client.transports import StreamableHttpTransport
-
 from app.domain.user_service import create_evaluation_user
 
 
@@ -21,19 +19,44 @@ async def main():
     )
 
     async with Client(transport) as client:
+
+        # Test 1: Quantity cannot be zero
+        try:
+            await client.call_tool(
+                "add_to_cart",
+                {
+                    "menu_item_id": "D0001",
+                    "quantity": 0,
+                },
+            )
+            raise AssertionError("Quantity 0 was unexpectedly accepted.")
+
+        except Exception as error:
+            if isinstance(error, AssertionError):
+                raise
+
+            print("Invalid quantity rejected:")
+            print(error)
+
+        # Test 2: Rating cannot exceed 5
         try:
             await client.call_tool(
                 "search_restaurants",
-                {"min_rating": 6},
+                {
+                    "city": "Bengaluru",
+                    "min_rating": 6,
+                },
             )
+            raise AssertionError("Rating 6 was unexpectedly accepted.")
+
         except Exception as error:
-            print("Invalid rating rejected:")
+            if isinstance(error, AssertionError):
+                raise
+
+            print("\nInvalid rating rejected:")
             print(error)
-            print("\nSUCCESS: Pydantic rejected rating 6.")
-        else:
-            raise AssertionError(
-                "Validation failure: Rating 6 was accepted."
-            )
+
+        print("\nSUCCESS: Both invalid inputs were rejected.")
 
 
 if __name__ == "__main__":

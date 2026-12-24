@@ -79,9 +79,13 @@ def advance_order_status(user_id: str, order_id: str):
         # Find the order belonging to this user.
         order = connection.execute(
             """
-            SELECT id, status
-            FROM orders
-            WHERE id = ? AND user_id = ?
+            SELECT
+            o.id,
+            o.status,
+            r.is_open
+        FROM orders o
+        JOIN restaurants r ON r.id = o.restaurant_id
+        WHERE o.id = ? AND o.user_id = ?
             """,
             (order_id, user_id),
         ).fetchone()
@@ -95,7 +99,11 @@ def advance_order_status(user_id: str, order_id: str):
             raise ValueError(
                 f"Order cannot advance from status: {current_status}"
             )
-
+                # A closed restaurant cannot accept a newly placed order.
+        if current_status == "PLACED" and not order["is_open"]:
+            raise ValueError(
+                "This restaurant is closed and cannot accept the order."
+            )
         next_status = status_flow[current_status]
 
         connection.execute(

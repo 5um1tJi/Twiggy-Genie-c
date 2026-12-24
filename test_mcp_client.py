@@ -34,6 +34,10 @@ async def main():
 
         for tool in tools:
             print("-", tool.name)
+        print("\nEXPOSED INPUT SCHEMAS:")
+        for tool in tools:
+            print(f"\n{tool.name}:")
+            print(tool.input_schema)
 
         # This is outside the for loop.
         result = await client.call_tool(

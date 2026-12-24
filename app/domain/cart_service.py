@@ -1,4 +1,4 @@
-
+import math
 import json
 import uuid
 import hashlib
@@ -7,7 +7,72 @@ from datetime import datetime, timezone
 # --------------------------------------------------
 # Dietary compatibility
 # --------------------------------------------------
+def calculate_order_eta(connection, user_id: str, restaurant_id: str, cart_id: str):
+    """
+    Estimate delivery ETA using preparation time and distance.
 
+    Road distance = straight-line distance * 1.3
+    Assumed delivery speed = 20 km/hour.
+    """
+
+    locations = connection.execute(
+        """
+        SELECT
+            u.lat AS user_lat,
+            u.lng AS user_lng,
+            r.lat AS restaurant_lat,
+            r.lng AS restaurant_lng
+        FROM users u
+        JOIN restaurants r ON r.id = ?
+        WHERE u.id = ?
+        """,
+        (restaurant_id, user_id),
+    ).fetchone()
+
+    if locations is None:
+        raise ValueError("User or restaurant not found.")
+
+    # Coordinates are required for distance-based travel time.
+    if any(
+        locations[key] is None
+        for key in ("user_lat", "user_lng", "restaurant_lat", "restaurant_lng")
+    ):
+        return None
+
+    preparation = connection.execute(
+        """
+        SELECT MAX(mi.prep_mins) AS preparation_mins
+        FROM cart_items ci
+        JOIN menu_items mi ON mi.id = ci.menu_item_id
+        WHERE ci.cart_id = ?
+        """,
+        (cart_id,),
+    ).fetchone()
+
+    preparation_mins = preparation["preparation_mins"] or 0
+
+    # Haversine formula: calculate straight-line distance in kilometres.
+    lat1 = math.radians(locations["user_lat"])
+    lon1 = math.radians(locations["user_lng"])
+    lat2 = math.radians(locations["restaurant_lat"])
+    lon2 = math.radians(locations["restaurant_lng"])
+
+    delta_lat = lat2 - lat1
+    delta_lon = lon2 - lon1
+
+    a = (
+        math.sin(delta_lat / 2) ** 2
+        + math.cos(lat1) * math.cos(lat2)
+        * math.sin(delta_lon / 2) ** 2
+    )
+
+    distance_km = 6371 * 2 * math.asin(math.sqrt(a))
+
+    # Approximate road distance and delivery travel time.
+    road_distance_km = distance_km * 1.3
+    travel_mins = math.ceil((road_distance_km / 20) * 60)
+
+    return preparation_mins + travel_mins
 def is_diet_compatible(
     user_diet: str,
     dish_diet: str,
@@ -629,6 +694,13 @@ def place_order(
 
         # 11. Create the order.
         order_id = str(uuid.uuid4())
+                # Calculate estimated delivery time.
+        eta_mins = calculate_order_eta(
+            connection=connection,
+            user_id=user_id,
+            restaurant_id=cart["restaurant_id"],
+            cart_id=cart["id"],
+        )
 
         connection.execute(
             """
@@ -640,13 +712,14 @@ def place_order(
                 total_inr,
                 eta_mins
             )
-            VALUES (?, ?, ?, 'PLACED', ?, NULL)
+            VALUES (?, ?, ?, 'PLACED', ?, ?)
             """,
             (
                 order_id,
                 user_id,
                 cart["restaurant_id"],
                 total,
+                eta_mins,
             ),
         )
 
