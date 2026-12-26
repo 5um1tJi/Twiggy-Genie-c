@@ -1,10 +1,10 @@
 
 from typing import Annotated
-
+from app.db.connection import get_connection
 from fastmcp import FastMCP
 from fastmcp.server.dependencies import get_access_token
 from pydantic import Field
-
+import json
 from app.domain.cart_service import (
     preview_order as preview_order_service,
     add_to_cart as add_to_cart_service,
@@ -14,6 +14,7 @@ from app.domain.cart_service import (
 from app.domain.restaurant_service import (
     search_restaurants as search_restaurants_service,
     get_restaurant_menu,
+    filter_menu_for_user,
 )
 from app.domain.order_service import (
     get_order as get_order_service,
@@ -41,7 +42,50 @@ def get_authenticated_user_id() -> str:
         raise PermissionError("Authentication required.")
 
     return access_token.subject
+def get_user_dietary_profile(user_id: str) -> dict:
+    connection = get_connection()
 
+    try:
+        user = connection.execute(
+            """
+            SELECT diet, allergens_json
+            FROM users
+            WHERE id = ?
+            """,
+            (user_id,),
+        ).fetchone()
+
+        if user is None:
+            raise PermissionError("Authenticated user not found.")
+
+        diet = user["diet"]
+        raw_allergens = user["allergens_json"]
+
+        if not diet:
+            raise ValueError("User dietary preference is missing.")
+
+        if raw_allergens is None or raw_allergens == "":
+            raise ValueError("User allergy information is missing.")
+
+        try:
+            allergens = (
+                json.loads(raw_allergens)
+                if isinstance(raw_allergens, str)
+                else raw_allergens
+            )
+        except (json.JSONDecodeError, TypeError):
+            raise ValueError("User allergy information is invalid.")
+
+        if not isinstance(allergens, list):
+            raise ValueError("User allergy information is invalid.")
+
+        return {
+            "diet": diet,
+            "allergens": allergens,
+        }
+
+    finally:
+        connection.close()
 def mark_untrusted_restaurant_data(restaurant: dict) -> dict:
     """Mark restaurant-provided descriptions as untrusted data."""
 
@@ -83,25 +127,43 @@ async def search_restaurants(
 
 
 @mcp.tool
+@mcp.tool
 async def get_menu(
     restaurant_id: Annotated[str, Field(min_length=1)]
 ) -> dict:
-    """Get the available menu items for a restaurant using its restaurant ID."""
+    """Get menu items compatible with the authenticated user's dietary profile."""
 
-    get_authenticated_user_id()
+    user_id = get_authenticated_user_id()
+
+    profile = get_user_dietary_profile(user_id)
 
     result = get_restaurant_menu(restaurant_id)
 
     if result is None:
         raise ValueError("Restaurant not found.")
-        result = dict(result)
+
+    result = dict(result)
 
     if result.get("restaurant"):
         result["restaurant"] = mark_untrusted_restaurant_data(
             result["restaurant"]
         )
-    return result
 
+    original_items = result["menu_items"]
+
+    result["menu_items"] = filter_menu_for_user(
+        menu_items=original_items,
+        user_diet=profile["diet"],
+        user_allergens=profile["allergens"],
+    )
+
+    result["filtered_out_count"] = (
+        len(original_items) - len(result["menu_items"])
+    )
+
+    result["dietary_filter_applied"] = True
+
+    return result
 
 @mcp.tool
 async def add_to_cart(

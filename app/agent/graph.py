@@ -1,10 +1,10 @@
 
 import json
 import httpx
-
+from langgraph.checkpoint.memory import InMemorySaver
 from langchain.agents import create_agent
 from langchain.mcp import MCPAdapter
-
+from langchain.agents.middleware import SummarizationMiddleware
 from app.agent.llm import llm
 
 
@@ -52,7 +52,11 @@ ACCURACY:
 """
 
 
-async def build_agent(mcp_url: str, access_token: str):
+async def build_agent(
+    mcp_url: str,
+    access_token: str,
+    checkpointer=None,
+):
 
     # Fetch authenticated user's profile
     async with httpx.AsyncClient() as client:
@@ -63,13 +67,14 @@ async def build_agent(mcp_url: str, access_token: str):
         response.raise_for_status()
         profile = response.json()
 
-    allergens = profile.get("allergens_json", [])
+        allergens = profile.get("allergens", [])
 
-    if isinstance(allergens, str):
-        try:
-            allergens = json.loads(allergens)
-        except json.JSONDecodeError:
-            allergens = [allergens] if allergens else []
+        if isinstance(allergens, str):
+            try:
+                allergens = json.loads(allergens)
+            except json.JSONDecodeError:
+                allergens = [allergens] if allergens else []
+
 
     user_context = f"""
 AUTHENTICATED USER PROFILE:
@@ -96,10 +101,22 @@ and ordering action.
 
         tools = await adapter.list_tools()
 
+        if checkpointer is None:
+            checkpointer = InMemorySaver()
+
         agent = create_agent(
             model=llm,
             tools=tools,
             system_prompt=SYSTEM_PROMPT + "\n" + user_context,
+            checkpointer=checkpointer,
+            middleware=[
+                SummarizationMiddleware(
+                    model=llm,
+                    trigger=("tokens", 4000),
+                    keep=("messages", 10),
+                    trim_tokens_to_summarize=1500,
+                )
+            ],
         )
 
     return agent
