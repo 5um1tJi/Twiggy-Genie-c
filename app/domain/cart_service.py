@@ -748,7 +748,7 @@ def place_order(
             )
 
         # 13. Mark confirmation as used.
-        connection.execute(
+        cursor = connection.execute(
             """
             UPDATE order_confirmations
             SET used_at = ?,
@@ -765,6 +765,11 @@ def place_order(
             ),
         )
 
+        if cursor.rowcount != 1:
+            raise ValueError(
+                "Order confirmation has already been used or is invalid."
+            )
+        #-----------------------
         # 14. Empty the cart after successful placement.
         connection.execute(
             """
