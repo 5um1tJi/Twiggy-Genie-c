@@ -7,48 +7,58 @@ def search_restaurants(
     cuisine: str | None = None,
     min_rating: float | None = None,
     open_only: bool = False,
+    dish_name: str | None = None,
 ):
     """
-    Search restaurants using optional filters.
+    Search restaurants using optional city, cuisine,
+    rating, availability and dish-name filters.
     """
 
     query = """
         SELECT
-            id,
-            name,
-            city,
-            cuisine,
-            rating,
-            is_open,
-            open_hours,
-            price_band,
-            description
-        FROM restaurants
+            r.id,
+            r.name,
+            r.city,
+            r.cuisine,
+            r.rating,
+            r.is_open,
+            r.open_hours,
+            r.price_band,
+            r.description
+        FROM restaurants r
         WHERE 1 = 1
     """
 
     parameters = []
 
-    # City filter
     if city:
-        query += " AND LOWER(city) = LOWER(?)"
+        query += " AND LOWER(r.city) = LOWER(?)"
         parameters.append(city.strip())
 
-    # Cuisine filter
     if cuisine:
-        query += " AND LOWER(cuisine) LIKE LOWER(?)"
+        query += " AND LOWER(r.cuisine) LIKE LOWER(?)"
         parameters.append(f"%{cuisine.strip()}%")
 
-    # Minimum rating filter
     if min_rating is not None:
-        query += " AND rating >= ?"
+        query += " AND r.rating >= ?"
         parameters.append(min_rating)
 
-    # Open restaurants only
     if open_only:
-        query += " AND is_open = 1"
+        query += " AND r.is_open = 1"
 
-    query += " ORDER BY rating DESC, name ASC"
+    if dish_name:
+        query += """
+            AND EXISTS (
+                SELECT 1
+                FROM menu_items m
+                WHERE m.restaurant_id = r.id
+                AND m.is_available = 1
+                AND LOWER(m.name) LIKE LOWER(?)
+            )
+        """
+        parameters.append(f"%{dish_name.strip()}%")
+
+    query += " ORDER BY r.rating DESC, r.name ASC"
 
     connection = get_connection()
 

@@ -104,11 +104,12 @@ def mark_untrusted_restaurant_data(restaurant: dict) -> dict:
 async def search_restaurants(
     city: str | None = None,
     cuisine: str | None = None,
+    dish_name: str | None = None,
     min_rating: Annotated[
         float | None, Field(ge=0, le=5)
     ] = None,
     open_only: bool = False,
-) -> list[dict]:
+) -> dict:
     """Search restaurants using optional city, cuisine, rating and availability filters."""
 
     get_authenticated_user_id()
@@ -118,15 +119,18 @@ async def search_restaurants(
         cuisine=cuisine,
         min_rating=min_rating,
         open_only=open_only,
+        dish_name=dish_name,
     )
 
-    return [
+    restaurants = [
         mark_untrusted_restaurant_data(restaurant)
         for restaurant in restaurants
     ]
 
-
-@mcp.tool
+    return {
+        "restaurants": restaurants,
+        "count": len(restaurants),
+    }
 @mcp.tool
 async def get_menu(
     restaurant_id: Annotated[str, Field(min_length=1)]
